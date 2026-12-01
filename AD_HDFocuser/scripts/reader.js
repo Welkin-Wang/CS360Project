@@ -27,6 +27,183 @@ const lineSpacingValue = document.getElementById("lineSpacingValue");
 const bionicToggle = document.getElementById("bionicToggle");
 const lineFocusToggle = document.getElementById("lineFocusToggle");
 
+// Variables for Text-to-Speech (leaving this comment here for reference)
+const previousSentence = document.getElementById("previousSentence");
+const speechToggle = document.getElementById("speechToggle");
+const nextSentence = document.getElementById("nextSentence");
+const speechRate = document.getElementById("speechRate");
+const speechRateValue = document.getElementById("speechRateValue");
+
+let speechSentences = [];
+let currentSentenceIndex = 0;
+let speechPlaying = false;
+
+// Get the extracted text and separate it into sentences for TTS.
+function getSpeechSentences() {
+    const textElements = displayText.querySelectorAll("p, h3, figcaption");
+    speechSentences = [];
+
+    textElements.forEach(function (element) {
+        const originalText = element.dataset.originalText || element.textContent;
+
+        // Separate the text into individual sentences.
+        const sentences = originalText.match(
+            /[^.!?]+[.!?]+["'’”)]*\s*|[^.!?]+$/g
+        ) || [originalText];
+
+        sentences.forEach(function (sentence) {
+            if (sentence.trim() !== "") {
+                speechSentences.push(sentence.trim());
+            }
+        });
+    });
+}
+
+// Read the sentence at the current index.
+function speakSentence(index) {
+
+    // Stop if there are no sentences to read.
+    if (speechSentences.length === 0) {
+        return;
+    }
+
+    // Stop if the index is outside the sentence list.
+    if (index < 0 || index >= speechSentences.length) {
+        speechSynthesis.cancel();
+        speechPlaying = false;
+        speechToggle.textContent = "Play";
+        return;
+    }
+
+    // Update the current sentence.
+    currentSentenceIndex = index;
+
+    // Cancel any previous speech.
+    speechSynthesis.cancel();
+
+    // Create a speech object containing the current sentence.
+    const utterance = new SpeechSynthesisUtterance(
+        speechSentences[currentSentenceIndex]
+    );
+
+    // Set the reading speed.
+    utterance.rate = Number(speechRate.value);
+
+    // Update the button when the sentence finishes.
+    utterance.onend = function () {
+        if (speechPlaying) {
+            currentSentenceIndex++;
+
+            if (currentSentenceIndex < speechSentences.length) {
+                speakSentence(currentSentenceIndex);
+            } else {
+                currentSentenceIndex = speechSentences.length - 1;
+                speechPlaying = false;
+                speechToggle.textContent = "Play";
+            }
+        }
+    };
+
+    // Handle any speech errors.
+    utterance.onerror = function () {
+        speechPlaying = false;
+        speechToggle.textContent = "Play";
+    };
+
+    // Read the sentence.
+    speechSynthesis.speak(utterance);
+}
+
+// Move to the previous sentence.
+previousSentence.addEventListener("click", function () {
+
+    // Get the extracted sentences.
+    getSpeechSentences();
+
+    // Move backward one sentence.
+    if (currentSentenceIndex > 0) {
+        currentSentenceIndex--;
+    }
+
+    // Start reading the selected sentence.
+    speechPlaying = true;
+    speechToggle.textContent = "Pause";
+    speakSentence(currentSentenceIndex);
+});
+
+// Move to the next sentence.
+nextSentence.addEventListener("click", function () {
+
+    // Get the extracted sentences.
+    getSpeechSentences();
+
+    // Move forward one sentence.
+    if (currentSentenceIndex < speechSentences.length - 1) {
+        currentSentenceIndex++;
+    }
+
+    // Start reading the selected sentence.
+    speechPlaying = true;
+    speechToggle.textContent = "Pause";
+    speakSentence(currentSentenceIndex);
+});
+
+// Play and pause the speech reader.
+speechToggle.addEventListener("click", function () {
+
+    // Get the extracted sentences.
+    getSpeechSentences();
+
+    // Stop if there is no text to read.
+    if (speechSentences.length === 0) {
+        return;
+    }
+
+    // Pause the speech if it is currently playing.
+    if (speechPlaying) {
+        speechSynthesis.pause();
+        speechPlaying = false;
+        speechToggle.textContent = "Play";
+
+    } else {
+
+        // Resume the speech if it was paused.
+        if (speechSynthesis.paused) {
+            speechSynthesis.resume();
+            speechPlaying = true;
+            speechToggle.textContent = "Pause";
+
+        } else {
+
+            // Start reading the current sentence.
+            if (currentSentenceIndex >= speechSentences.length) {
+                currentSentenceIndex = 0;
+            }
+
+            speechPlaying = true;
+            speechToggle.textContent = "Pause";
+            speakSentence(currentSentenceIndex);
+        }
+    }
+});
+
+// Change the speech reading speed.
+speechRate.addEventListener("input", function () {
+
+    // Get the current reading speed.
+    const currentRate = speechRate.value;
+
+    // Update the displayed reading speed.
+    speechRateValue.textContent = currentRate + "×";
+
+    // Restart the current sentence at the new speed if playing.
+    if (speechPlaying) {
+        speakSentence(currentSentenceIndex);
+    }
+});
+
+
+
 //Keep track of which reading features are enabled
 let bionicReading = false;
 let lineFocusEnabled = false;
@@ -344,6 +521,9 @@ function refreshReaderFeatures() {
     if (lineFocusEnabled) {
         displayText.classList.add("line-focus-active");
     }
+    // Refresh the sentences available to the speech reader.
+    getSpeechSentences();
+    currentSentenceIndex = 0;
 }
 
 // Convert PDF.js image coordinates into exact page image candidates.
