@@ -26,7 +26,17 @@ const lineSpacing = document.getElementById("lineSpacing");
 const lineSpacingValue = document.getElementById("lineSpacingValue");
 const bionicToggle = document.getElementById("bionicToggle");
 const lineFocusToggle = document.getElementById("lineFocusToggle");
+const originalPagePanel = document.getElementById("originalPagePanel");
+const originalPageNumber = document.getElementById("originalPageNumber");
+const showOriginalPage = document.getElementById("showOriginalPage");
+const originalPageStatus = document.getElementById("originalPageStatus");
+const originalPagePreview = document.getElementById("originalPagePreview");
 
+// Keep the loaded PDF available to the preview button.
+let originalPdf = null;
+
+// Ignore preview results from older requests.
+let originalPreviewRequest = 0;
 // Variables for Text-to-Speech (leaving this comment here for reference)
 const previousSentence = document.getElementById("previousSentence");
 const speechToggle = document.getElementById("speechToggle");
@@ -960,6 +970,83 @@ async function createFigureImage(
 
     return image;
 }
+
+// Display an original PDF page without replacing the reading content.
+showOriginalPage.addEventListener("click", async function () {
+    const request = ++originalPreviewRequest;
+    const pdf = originalPdf;
+
+    if (!pdf) {
+        return;
+    }
+
+    const pageNumber = originalPageNumber.valueAsNumber;
+
+    if (
+        !Number.isInteger(pageNumber) ||
+        pageNumber < 1 ||
+        pageNumber > pdf.numPages
+    ) {
+        originalPageStatus.textContent =
+            `Enter a page from 1 to ${pdf.numPages}.`;
+        return;
+    }
+
+    originalPageStatus.textContent = `Loading page ${pageNumber}...`;
+
+    try {
+        const image = await createFigureImage(
+            pdf,
+            {
+                page: pageNumber,
+                bbox: {
+                    left: 0,
+                    top: 0,
+                    right: 1000,
+                    bottom: 1000
+                }
+            },
+            new Map(),
+            `Original PDF page ${pageNumber}`
+        );
+
+        // Wait until the image is ready to display.
+        await image.decode();
+
+        // Ignore results superseded by another request or file.
+        if (
+            request !== originalPreviewRequest ||
+            pdf !== originalPdf
+        ) {
+            return;
+        }
+
+        const figure = document.createElement("figure");
+        figure.className = "document-figure";
+        figure.appendChild(image);
+
+        const caption = document.createElement("figcaption");
+        caption.textContent = `Original PDF page ${pageNumber}`;
+        figure.appendChild(caption);
+
+        originalPagePreview.replaceChildren(figure);
+        originalPageStatus.textContent =
+            `Showing page ${pageNumber} of ${pdf.numPages}.`;
+    } catch (error) {
+        if (
+            request !== originalPreviewRequest ||
+            pdf !== originalPdf
+        ) {
+            return;
+        }
+
+        console.warn("Original page preview failed:", error);
+
+        originalPageStatus.textContent =
+            "The original page could not be displayed.";
+    }
+});
+
 extractBtn.addEventListener('click', async () => {
     let urlValue = websiteInput.value.trim();
 
@@ -1008,6 +1095,14 @@ pdfInput.addEventListener("change", async function () {
         return;
     }
 
+    // Reset the preview when another file is selected.
+    originalPdf = null;
+    originalPreviewRequest++;
+    originalPagePanel.hidden = true;
+    originalPagePanel.open = false;
+    originalPagePreview.replaceChildren();
+    originalPageStatus.textContent = "";
+
     //check if the selected file is a PDF by checking its MIME type and file extension
     const isPdf = selectedPdfFile.type === "application/pdf" ||selectedPdfFile.name.toLowerCase().endsWith(".pdf");
 
@@ -1032,6 +1127,57 @@ pdfInput.addEventListener("change", async function () {
 
         //https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise
         const loadedPdf = await pdfLoadingTask.promise;
+
+        // Enable preview only for the file that is still selected.
+        if (pdfInput.files[0] === selectedPdfFile) {
+            originalPdf = loadedPdf;
+            originalPageNumber.max = loadedPdf.numPages;
+            originalPageNumber.value = "1";
+            originalPagePanel.hidden = false;
+        }
+
+        // Temporary test: 0 disables preview; use the actual PDF page number.
+        const chartPreviewPage = 0;
+
+        if (chartPreviewPage > 0) {
+            if (
+                !Number.isInteger(chartPreviewPage) ||
+                chartPreviewPage > loadedPdf.numPages
+            ) {
+                throw new Error("Invalid chart preview page.");
+            }
+
+            // Preview the complete page before choosing a smaller chart region.
+            const previewRegion = {
+                page: chartPreviewPage,
+                bbox: {
+                    left: 0,
+                    top: 0,
+                    right: 1000,
+                    bottom: 1000
+                }
+            };
+
+            const previewImage = await createFigureImage(
+                loadedPdf,
+                previewRegion,
+                new Map(),
+                "Original PDF page containing the chart"
+            );
+
+            const previewFigure = document.createElement("figure");
+            previewFigure.className = "document-figure";
+            previewFigure.appendChild(previewImage);
+
+            displayText.replaceChildren(previewFigure);
+            documentTitle.textContent = selectedPdfFile.name;
+            documentSource.textContent = `PDF page ${chartPreviewPage}`;
+            documentAuthor.textContent = "";
+            readerStatus.textContent = "Original page preview.";
+
+            return;
+        }
+
         // Store the text and image position data for every page.
         const extractedPdfPages = [];
         let totalTextItemCount = 0;

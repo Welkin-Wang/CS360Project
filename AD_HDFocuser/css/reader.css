@@ -272,29 +272,6 @@ input:focus-visible {
     min-width: 0;
 }
 
-#bookmarksButton {
-    flex: 0 0 44px;
-    width: 44px;
-    min-height: 44px;
-    margin: 0;
-    padding: 10px;
-    color: var(--color-primary);
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: var(--border-radius);
-}
-
-    #bookmarksButton:hover {
-        color: var(--color-primary-hover);
-        background: var(--color-primary-light);
-        border-color: var(--color-primary);
-    }
-
-    #bookmarksButton svg {
-        display: block;
-        width: 100%;
-        height: 100%;
-    }
 
 .document-source {
     margin: 0 0 8px;
@@ -437,3 +414,39 @@ This is so that each sentence can recieve its own complete hightlighting instead
     pointer-events: none;
     display: none;
 }
+
+/* Keep the original-page viewer available while reading. */
+#originalPagePanel {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 10001;
+    max-width: calc(100vw - 2rem);
+    color: var(--color-text);
+    background: var(--color-panel);
+    border: 1px solid var(--color-border);
+    border-radius: var(--border-radius);
+    box-shadow: var(--panel-shadow);
+}
+
+    #originalPagePanel > summary {
+        padding: 0.75rem 1rem;
+        cursor: pointer;
+        font-weight: 600;
+    }
+
+    /* Expand the viewer within the available window width. */
+    #originalPagePanel[open] {
+        width: min(38rem, calc(100vw - 2rem));
+    }
+
+    /* Scroll the preview without scrolling its close control away. */
+    #originalPagePanel .original-page-body {
+        max-height: calc(85vh - 4rem);
+        overflow: auto;
+        padding: 1rem;
+    }
+
+    #originalPagePanel .document-figure {
+        margin: 1rem 0 0;
+    }
