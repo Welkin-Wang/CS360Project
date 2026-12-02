@@ -526,6 +526,298 @@ function refreshReaderFeatures() {
     currentSentenceIndex = 0;
 }
 
+// Compare AI text id to the original text id to ensure the AI is not changing the text
+function inspectTextIds(blocks, textItemsById) {
+    const seenTextIds = new Set();
+    const duplicateTextIds = new Set();
+    const unknownTextIds = new Set();
+    const missingTextIds = [];
+
+    // Use a empty list if AI did not return a block array.
+    const blockList = Array.isArray(blocks) ? blocks : [];
+
+    for (const block of blockList) {
+        //skip blocks without a text ID list
+        if (!block || !Array.isArray(block.textItemIds)) {
+            continue;
+        }
+
+        for (const id of block.textItemIds) {
+            // Reject mismatched IDs
+            if (typeof id !== "string" || !textItemsById.has(id)) {
+                unknownTextIds.add(id);
+                continue;
+            }
+
+            //Record duplicate IDs
+            if (seenTextIds.has(id)) {
+                duplicateTextIds.add(id);
+            }
+
+            seenTextIds.add(id);
+        }
+    }
+
+    //find any text IDs that were not returned by the AI
+    for (const id of textItemsById.keys()) {
+        if (!seenTextIds.has(id)) {
+            missingTextIds.push(id);
+        }
+    }
+
+    return {
+        missingTextIds,
+        duplicateTextIds: Array.from(duplicateTextIds),
+        unknownTextIds: Array.from(unknownTextIds)
+    };
+} 
+
+// Use paragraphs for unsupportd block types.
+function normalizeBlockTypes(blocks,allowedTypes) {
+    if (!Array.isArray(blocks)) {
+        return [];
+    }
+
+    return blocks.map(function (block) {
+        // Leave malfored blocks for thye existing validator.
+        if (!block || typeof block !== "object" || Array.isArray(block)) {
+            return block;
+        }
+
+        return {
+            ...block, // Keep all existing properties but replace the type
+            type: allowedTypes.has(block.type) ? block.type : "paragraph"
+        };
+    });
+}
+
+// Remove unknown and repeated txt reference
+function cleanTextReferences(blocks, textItemsById) {
+    
+        const usedTextIds = new Set();
+
+        if (!Array.isArray(blocks)) {
+            return [];
+        }
+
+    return blocks.map(function (block) {
+        // Leave malfored blocks for the existing validator.
+        if (!block || !Array.isArray(block.textItemIds)) {
+            return block;
+        }
+        const cleanedIds = block.textItemIds.filter(function (id) {
+            // Keep only original IDs that have not been used.
+            if (
+                typeof id !== "string" ||
+                !textItemsById.has(id) ||
+                usedTextIds.has(id)
+            ) { return false; }
+
+            usedTextIds.add(id);
+            return true;
+        });
+
+        return {
+            ...block,
+            textItemIds: cleanedIds
+        }
+    });
+
+}
+
+// Group missing text items by their original page
+function groupMissingTextByPage(missingTextIds, textItemsById)
+{
+    const missingTextByPage = new Map();
+    for (const id of missingTextIds) {
+        const textItem = textItemsById.get(id);
+        if (!textItem) {
+            continue;
+        }
+
+        const pageItems = missingTextByPage.get(textItem.page) || [];
+
+        pageItems.push(textItem);
+        missingTextByPage.set(textItem.page, pageItems);
+    }
+    return missingTextByPage;
+}
+
+// Restore one page while keeping its original block anchors.
+function recoverPageText(pageBlocks, pageData) {
+    const pageTextItemsById = new Map(
+        pageData.textItems.map(function (item) {
+            return [item.id, item];
+        })
+    );
+
+    const report = inspectTextIds(pageBlocks, pageTextItemsById);
+
+    // Reject references that are unsafe for single-page recovery.
+    if (
+        report.unknownTextIds.length > 0 ||
+        report.duplicateTextIds.length > 0
+    ) {
+        return null;
+    }
+
+    // Keep complete pages unchanged.
+    if (report.missingTextIds.length === 0) {
+        return pageBlocks;
+    }
+
+    const existingBlockIds = new Set(
+        pageBlocks.map(function (block) {
+            return block.id;
+        })
+    );
+
+    // Avoid colliding with an existing block ID.
+    let recoveryId = `recovered-page-${pageData.page}`;
+
+    while (existingBlockIds.has(recoveryId)) {
+        recoveryId += "-local";
+    }
+
+    const recoveredBlock = {
+        id: recoveryId,
+        type: "paragraph",
+        textItemIds: Array.from(pageTextItemsById.keys())
+    };
+
+    // Keep IDs for figures, but move the text into the recovered block.
+    const anchors = pageBlocks.map(function (block) {
+        return {
+            ...block,
+            textItemIds: []
+        };
+    });
+
+    return [recoveredBlock, ...anchors];
+}
+
+// Find the original pages referenced by a block.
+function getBlockPages(block, textItemsById) {
+    if (!block || !Array.isArray(block.textItemIds)) {
+        return null;
+    }
+
+    const pages = new Set();
+
+    for (const id of block.textItemIds) {
+        const textItem = textItemsById.get(id);
+
+        // Do not guess when an original item cannot be found.
+        if (!textItem) {
+            return null;
+        }
+
+        pages.add(textItem.page);
+    }
+
+    return Array.from(pages);
+}
+
+// Recover incomplete pages while preserving existing block IDs.
+function recoverDocumentText(
+    blocks,
+    extractedPdfPages,
+    textItemsById,
+    missingTextByPage
+) {
+    if (missingTextByPage.size === 0) {
+        return blocks;
+    }
+
+    const usedBlockIds = new Set();
+    const validPages = new Set(
+        extractedPdfPages.map(function (page) {
+            return page.page;
+        })
+    );
+
+    const blockPageNumbers = [];
+    let lastPage = 0;
+
+    // Check page ownership before changing the document.
+    for (const block of blocks) {
+        if (
+            !block ||
+            typeof block.id !== "string" ||
+            usedBlockIds.has(block.id)
+        ) {
+            return null;
+        }
+
+        usedBlockIds.add(block.id);
+
+        const pages = getBlockPages(block, textItemsById);
+
+        // Cross-page blocks need a separate recovery strategy.
+        if (pages === null || pages.length > 1) {
+            return null;
+        }
+
+        const pageNumber = pages.length === 1 ? pages[0] : null;
+
+        if (pageNumber !== null) {
+            if (!validPages.has(pageNumber) || pageNumber < lastPage) {
+                return null;
+            }
+
+            lastPage = pageNumber;
+        }
+
+        blockPageNumbers.push(pageNumber);
+    }
+
+    const result = [];
+    let blockIndex = 0;
+
+    for (const pageData of extractedPdfPages) {
+        const shouldRecover = missingTextByPage.has(pageData.page);
+
+        if (shouldRecover) {
+            // Build a text block containing the complete original page.
+            const pageResult = recoverPageText([], pageData);
+
+            if (pageResult === null || pageResult.length === 0) {
+                return null;
+            }
+
+            const recoveredBlock = pageResult[0];
+
+            // Avoid ID collisions with blocks anywhere in the document.
+            while (usedBlockIds.has(recoveredBlock.id)) {
+                recoveredBlock.id += "-local";
+            }
+
+            usedBlockIds.add(recoveredBlock.id);
+            result.push(recoveredBlock);
+        }
+
+        // Consume this page's blocks and intervening empty anchors.
+        while (blockIndex < blocks.length) {
+            const pageNumber = blockPageNumbers[blockIndex];
+
+            if (pageNumber !== null && pageNumber !== pageData.page) {
+                break;
+            }
+
+            const block = blocks[blockIndex];
+
+            result.push(
+                shouldRecover && pageNumber !== null
+                    ? { ...block, textItemIds: [] }
+                    : block
+            );
+
+            blockIndex++;
+        }
+    }
+
+    return blockIndex === blocks.length ? result : null;
+}
 // Convert PDF.js image coordinates into exact page image candidates.
 function createImageCandidates(imageCoordinates, pageNumber) {
     const candidates = [];
@@ -899,7 +1191,54 @@ pdfInput.addEventListener("change", async function () {
             "footer"
         ]);
 
-        const aiBlocks = serverResult.analysis.blocks;
+        // Normalize types before validating block IDs and structure.
+        // Normalize unsupported block types.
+        const normalizedBlocks = normalizeBlockTypes(
+            serverResult.analysis.blocks,
+            allowedBlockTypes
+        );
+
+        // Record ID problems before cleaning.
+        console.log(
+            "AI text ID report:",
+            inspectTextIds(normalizedBlocks, textItemsById)
+        );
+
+        // Remove unknown and duplicate text references.
+        const cleanedBlocks = cleanTextReferences(
+            normalizedBlocks,
+            textItemsById
+        );
+
+        // Locate omissions after cleanup.
+        const remainingIdReport = inspectTextIds(
+            cleanedBlocks,
+            textItemsById
+        );
+
+        const missingTextByPage = groupMissingTextByPage(
+            remainingIdReport.missingTextIds,
+            textItemsById
+        );
+
+        console.log("Missing text by page:", missingTextByPage);
+
+        // Attempt page-local recovery.
+        const recoveredBlocks = recoverDocumentText(
+            cleanedBlocks,
+            extractedPdfPages,
+            textItemsById,
+            missingTextByPage
+        );
+
+        if (recoveredBlocks === null) {
+            console.warn(
+                "Page recovery unavailable. Keeping existing validation and fallback."
+            );
+        }
+
+        // Validate recovered blocks, or use the cleaned input if recovery failed.
+        const aiBlocks = recoveredBlocks !== null ? recoveredBlocks: cleanedBlocks;
         const seenBlockIds = new Set();
         const orderedTextIds = [];
         let blocksAreValid = Array.isArray(aiBlocks) && aiBlocks.length > 0;
@@ -909,11 +1248,11 @@ pdfInput.addEventListener("change", async function () {
     // or missing text item lists.
         if (blocksAreValid) {
             for (const block of aiBlocks) {
+                // Keep empty blocks as possible figure anchors.
                 if (!block || typeof block.id !== "string" ||
                     seenBlockIds.has(block.id) ||
                     !allowedBlockTypes.has(block.type) ||
-                    !Array.isArray(block.textItemIds) ||
-                    block.textItemIds.length === 0
+                    !Array.isArray(block.textItemIds)
                 ) {
                     blocksAreValid = false;
                     break;
