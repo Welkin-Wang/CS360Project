@@ -36,7 +36,7 @@ app.get("/health", function (request, response) {
 // Multer keeps the PDF in memory while the request is processed.
 app.post("/analyze-pdf", upload.single("pdf"), async function (request, response) {
 
-    // Validate the uploaded file and extracted structure.
+    // Require an uploaded file, a PDF MIME type, and a pdfStructure field.
     if (!request.file) {
         response.status(400).json({
             error: "No PDF was uploaded."
@@ -88,7 +88,7 @@ app.post("/analyze-pdf", upload.single("pdf"), async function (request, response
             `data:application/pdf;base64,${pdfBase64}`;
 
         // Ask AI to organize existing text and image IDs.
-        // Low detail is enough because PDF.js already supplies exact positions.
+        // Request low-detail PDF page images for this analysis.
         // The AI returns JSON text to the backend.
         const aiResult = await openai.responses.create({
             model: "gpt-6-luna",

@@ -523,14 +523,14 @@ function refreshReaderFeatures() {
     currentSentenceIndex = 0;
 }
 
-// Compare AI text id to the original text id to ensure the AI is not changing the text
+// Find missing, duplicate, and unknown text IDs in the supplied blocks.
 function inspectTextIds(blocks, textItemsById) {
     const seenTextIds = new Set();
     const duplicateTextIds = new Set();
     const unknownTextIds = new Set();
     const missingTextIds = [];
 
-    // Use a empty list if AI did not return a block array.
+    // Use an empty array if blocks is not an array.
     const blockList = Array.isArray(blocks) ? blocks : [];
 
     for (const block of blockList) {
@@ -540,7 +540,7 @@ function inspectTextIds(blocks, textItemsById) {
         }
 
         for (const id of block.textItemIds) {
-            // Reject mismatched IDs
+            // Record IDs that are not strings or do not exist in the original text map.
             if (typeof id !== "string" || !textItemsById.has(id)) {
                 unknownTextIds.add(id);
                 continue;
@@ -569,14 +569,14 @@ function inspectTextIds(blocks, textItemsById) {
     };
 } 
 
-// Use paragraphs for unsupportd block types.
+// Replace unsupported block types with "paragraph".
 function normalizeBlockTypes(blocks,allowedTypes) {
     if (!Array.isArray(blocks)) {
         return [];
     }
 
     return blocks.map(function (block) {
-        // Leave malfored blocks for thye existing validator.
+        // Return missing values, non-object values, and arrays unchanged.
         if (!block || typeof block !== "object" || Array.isArray(block)) {
             return block;
         }
@@ -598,7 +598,8 @@ function cleanTextReferences(blocks, textItemsById) {
         }
 
     return blocks.map(function (block) {
-        // Leave malfored blocks for the existing validator.
+        // Return entries without a text ID array unchanged.
+        // The later block validator will reject them.
         if (!block || !Array.isArray(block.textItemIds)) {
             return block;
         }
@@ -614,6 +615,7 @@ function cleanTextReferences(blocks, textItemsById) {
             return true;
         });
 
+        //return the block with the cleaned text ID list, but keep all other properties unchanged.
         return {
             ...block,
             textItemIds: cleanedIds
@@ -627,30 +629,38 @@ function groupMissingTextByPage(missingTextIds, textItemsById)
 {
     const missingTextByPage = new Map();
     for (const id of missingTextIds) {
+        //find the original text item for this ID
         const textItem = textItemsById.get(id);
         if (!textItem) {
             continue;
         }
 
+        // Get this page's missing-item list, or create an empty list.
         const pageItems = missingTextByPage.get(textItem.page) || [];
 
+        // Add this missing item to the list for its original page.
         pageItems.push(textItem);
+        // Store the list under the original page number.
         missingTextByPage.set(textItem.page, pageItems);
     }
     return missingTextByPage;
 }
 
-// Restore one page while keeping its original block anchors.
+
+// Rebuild an incomplete page as one paragraph.
+// Keep the supplied block IDs, but clear their text ID lists.
 function recoverPageText(pageBlocks, pageData) {
+    // Build a map of the original text items for this page.
     const pageTextItemsById = new Map(
         pageData.textItems.map(function (item) {
             return [item.id, item];
         })
     );
 
+    //compare the AI's text ID references to the original text IDs for this page
     const report = inspectTextIds(pageBlocks, pageTextItemsById);
 
-    // Reject references that are unsafe for single-page recovery.
+    // Return null if any text ID is unknown on this page or appears more than once.
     if (
         report.unknownTextIds.length > 0 ||
         report.duplicateTextIds.length > 0
@@ -658,11 +668,12 @@ function recoverPageText(pageBlocks, pageData) {
         return null;
     }
 
-    // Keep complete pages unchanged.
+    // Keep complete pages unchanged if there are no missing text items.
     if (report.missingTextIds.length === 0) {
         return pageBlocks;
     }
 
+    // Build a set of the existing block IDs to avoid collisions with the recovered block.
     const existingBlockIds = new Set(
         pageBlocks.map(function (block) {
             return block.id;
@@ -671,18 +682,18 @@ function recoverPageText(pageBlocks, pageData) {
 
     // Avoid colliding with an existing block ID.
     let recoveryId = `recovered-page-${pageData.page}`;
-
     while (existingBlockIds.has(recoveryId)) {
         recoveryId += "-local";
     }
 
+    // Create one paragraph containing every original text ID on this page.
     const recoveredBlock = {
         id: recoveryId,
         type: "paragraph",
-        textItemIds: Array.from(pageTextItemsById.keys())
+        textItemIds: Array.from(pageTextItemsById.keys()) // Extract all original text IDs for this page.
     };
 
-    // Keep IDs for figures, but move the text into the recovered block.
+    // We keep the original block IDs to avoid breaking figure references, but clear their text ID lists.
     const anchors = pageBlocks.map(function (block) {
         return {
             ...block,
@@ -704,7 +715,7 @@ function getBlockPages(block, textItemsById) {
     for (const id of block.textItemIds) {
         const textItem = textItemsById.get(id);
 
-        // Do not guess when an original item cannot be found.
+        // Return null if the text ID cannot be found in the original text map.
         if (!textItem) {
             return null;
         }
@@ -722,6 +733,7 @@ function recoverDocumentText(
     textItemsById,
     missingTextByPage
 ) {
+    // Return the original blocks if there are no missing text items.
     if (missingTextByPage.size === 0) {
         return blocks;
     }
@@ -736,25 +748,27 @@ function recoverDocumentText(
     const blockPageNumbers = [];
     let lastPage = 0;
 
-    // Check page ownership before changing the document.
+    // Check for duplicate block IDs and backward PDF page order.
     for (const block of blocks) {
-        if (
-            !block ||
-            typeof block.id !== "string" ||
-            usedBlockIds.has(block.id)
-        ) {
+        // Reject missing blocks, non-string block IDs, or duplicate block IDs.
+        if (!block || typeof block.id !== "string" ||
+            usedBlockIds.has(block.id))
+        {
             return null;
         }
 
+        // Add this block ID to the set used to detect duplicates.
         usedBlockIds.add(block.id);
 
+        // Find the original pages referenced by this block's text items.
         const pages = getBlockPages(block, textItemsById);
 
-        // Cross-page blocks need a separate recovery strategy.
+        // Return null if the block has invalid text references or spans multiple pages.
         if (pages === null || pages.length > 1) {
             return null;
         }
 
+        // Use the block's page number; use null when textItemIds is empty.
         const pageNumber = pages.length === 1 ? pages[0] : null;
 
         if (pageNumber !== null) {
@@ -765,13 +779,16 @@ function recoverDocumentText(
             lastPage = pageNumber;
         }
 
+        // Store this block's page number at the same index as the block.
         blockPageNumbers.push(pageNumber);
     }
 
     const result = [];
     let blockIndex = 0;
 
+    // Go through each original page in order, recovering missing text when needed.
     for (const pageData of extractedPdfPages) {
+        //check if this page has any missing text items that need to be recovered
         const shouldRecover = missingTextByPage.has(pageData.page);
 
         if (shouldRecover) {
@@ -793,7 +810,7 @@ function recoverDocumentText(
             result.push(recoveredBlock);
         }
 
-        // Consume this page's blocks and intervening empty anchors.
+        // Append this page's blocks and keep empty blocks in their original order.
         while (blockIndex < blocks.length) {
             const pageNumber = blockPageNumbers[blockIndex];
 
@@ -803,6 +820,8 @@ function recoverDocumentText(
 
             const block = blocks[blockIndex];
 
+            // Clear text IDs for blocks on a rebuilt page.
+            // Keep all other blocks unchanged.
             result.push(
                 shouldRecover && pageNumber !== null
                     ? { ...block, textItemIds: [] }
@@ -815,7 +834,7 @@ function recoverDocumentText(
 
     return blockIndex === blocks.length ? result : null;
 }
-// Convert PDF.js image coordinates into exact page image candidates.
+// Create image IDs and 0–1000 crop bounds from recorded PDF.js coordinates.
 function createImageCandidates(imageCoordinates, pageNumber) {
     const candidates = [];
 
@@ -867,7 +886,7 @@ function createImageCandidates(imageCoordinates, pageNumber) {
     return candidates;
 }
 
-// Accept only AI figures that reference IDs created by this program.
+// Check that the image ID, insertion block ID, and caption text IDs exist.
 function isValidFigure(figure, imageCandidatesById, blockIds, textItemsById) {
     return (
         figure &&
@@ -882,7 +901,7 @@ function isValidFigure(figure, imageCandidatesById, blockIds, textItemsById) {
     );
 }
 
-// Render each figure page once, then crop using PDF.js coordinates.
+// Reuse pages in pageCanvasCache; render uncached pages before cropping.
 async function createFigureImage(
     pdfDocument,
     imageCandidate,
@@ -948,7 +967,7 @@ async function createFigureImage(
         cropHeight
     );
 
-    // Turn the cropped canvas into an image that can be displayed safely.
+    // Create an img element using the cropped canvas as a PNG data URL.
     const image = document.createElement("img");
     image.src = cropCanvas.toDataURL("image/png");
     image.alt = typeof altText === "string"
@@ -1090,7 +1109,7 @@ pdfInput.addEventListener("change", async function () {
     originalPagePreview.replaceChildren();
     originalPageStatus.textContent = "";
 
-    //check if the selected file is a PDF by checking its MIME type and file extension
+    // Accept a PDF MIME type or a filename ending in ".pdf".
     const isPdf = selectedPdfFile.type === "application/pdf" ||selectedPdfFile.name.toLowerCase().endsWith(".pdf");
 
     if (!isPdf) {
@@ -1199,7 +1218,7 @@ pdfInput.addEventListener("change", async function () {
                     textItem.transform[5]//vertical
                 );
 
-                // Convert PDF coordinates to viewport coordinates.
+                // Read the converted viewport x and y coordinates.
                 const textPositionX = viewportPoint[0];
                 const textPositionY = viewportPoint[1];
 
@@ -1324,8 +1343,7 @@ pdfInput.addEventListener("change", async function () {
             "footer"
         ]);
 
-        // Normalize types before validating block IDs and structure.
-        // Normalize unsupported block types.
+        // Replace unsupported block types before validating the blocks.
         const normalizedBlocks = normalizeBlockTypes(
             serverResult.analysis.blocks,
             allowedBlockTypes
@@ -1397,8 +1415,7 @@ pdfInput.addEventListener("change", async function () {
         }
 
         // Every extracted text item must appear once and only once.
-        // TODO: Merge text fragments before AI analysis so long documents do
-        // not fall back to one large block when an ID is missing.
+        // TODO: Merge text fragments before AI analysis to reduce ID-list size.
         const uniqueTextIds = new Set(orderedTextIds);
         blocksAreValid = blocksAreValid &&
             orderedTextIds.length === textItemsById.size &&
@@ -1407,7 +1424,7 @@ pdfInput.addEventListener("change", async function () {
                 return typeof id === "string" && textItemsById.has(id);
             });
 
-        // Fall back to PDF.js order when the AI structure is incomplete.
+        // If block validation fails, put all original text IDs in one paragraph.
         const safeBlocks = blocksAreValid
             ? aiBlocks
             : [{
@@ -1494,7 +1511,7 @@ pdfInput.addEventListener("change", async function () {
         displayText.replaceChildren();
         const pageCanvasCache = new Map();
 
-        // Turn each semantic block into a simple HTML element.
+        // Create body elements for nonempty blocks, excluding titles and footers.
         for (const block of safeBlocks) {
             const blockText = getText(block.textItemIds);
             // Choose the HTML element and class that match the block type.
