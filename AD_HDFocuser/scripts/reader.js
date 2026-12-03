@@ -37,7 +37,6 @@ let originalPdf = null;
 
 // Ignore preview results from older requests.
 let originalPreviewRequest = 0;
-// Variables for Text-to-Speech (leaving this comment here for reference)
 const previousSentence = document.getElementById("previousSentence");
 const speechToggle = document.getElementById("speechToggle");
 const nextSentence = document.getElementById("nextSentence");
@@ -57,9 +56,7 @@ function getSpeechSentences() {
         const originalText = element.dataset.originalText || element.textContent;
 
         // Separate the text into individual sentences.
-        const sentences = originalText.match(
-            /[^.!?]+[.!?]+["'’”)]*\s*|[^.!?]+$/g
-        ) || [originalText];
+        const sentences = originalText.match(/[^.!?]+[.!?]+["'’”)]*\s*|[^.!?]+$/g) || [originalText];
 
         sentences.forEach(function (sentence) {
             if (sentence.trim() !== "") {
@@ -71,7 +68,6 @@ function getSpeechSentences() {
 
 // Read the sentence at the current index.
 function speakSentence(index) {
-
     // Stop if there are no sentences to read.
     if (speechSentences.length === 0) {
         return;
@@ -92,10 +88,10 @@ function speakSentence(index) {
     speechSynthesis.cancel();
 
     // Create a speech object containing the current sentence.
-    const utterance = new SpeechSynthesisUtterance(
-        speechSentences[currentSentenceIndex]
-    );
+    const utterance = new SpeechSynthesisUtterance(speechSentences[currentSentenceIndex]);
 
+    //Utterance.rate derived from https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesisUtterance/rate
+    //This is to set the speed in which the TTS is speaking and allows us to change it
     // Set the reading speed.
     utterance.rate = Number(speechRate.value);
 
@@ -113,13 +109,6 @@ function speakSentence(index) {
             }
         }
     };
-
-    // Handle any speech errors.
-    utterance.onerror = function () {
-        speechPlaying = false;
-        speechToggle.textContent = "Play";
-    };
-
     // Read the sentence.
     speechSynthesis.speak(utterance);
 }
@@ -204,15 +193,13 @@ speechRate.addEventListener("input", function () {
     const currentRate = speechRate.value;
 
     // Update the displayed reading speed.
-    speechRateValue.textContent = currentRate + "×";
+    speechRateValue.textContent = currentRate + "x";
 
     // Restart the current sentence at the new speed if playing.
     if (speechPlaying) {
         speakSentence(currentSentenceIndex);
     }
 });
-
-
 
 //Keep track of which reading features are enabled
 let bionicReading = false;
