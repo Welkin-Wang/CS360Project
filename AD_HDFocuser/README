@@ -23,8 +23,9 @@ Common Debug:
 1.1 my terminal says it cannot find cors package
 	- run "npm install cors"
 
-2. my extension does not align links/long pdf cleanly
-	- we are still developing
+2. my extension does not align long pdf cleanly
+	- you can try again, knowing AI is not always accurate. The "Orignal PDF page" pannel is also there to help you read images and diagrams and layout.
 
 3. my picture looks blurry
 	- it is because it was blurry in the original file
+
